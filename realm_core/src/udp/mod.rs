@@ -23,7 +23,7 @@ pub async fn run_udp(endpoint: Endpoint) -> Result<()> {
         ..
     } = endpoint;
 
-    let sockmap = SockMap::new();
+    let sockmap = SockMap::new(conn_opts.max_associations);
 
     let lis = socket::bind(&laddr, bind_opts).unwrap_or_else(|e| panic!("[udp]failed to bind {}: {}", laddr, e));
 

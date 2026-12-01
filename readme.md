@@ -166,6 +166,9 @@ PROXY OPTIONS:
       --accept-proxy <accept_proxy>    accept proxy protocol header
       --accept-proxy-timeout <second>  accept proxy protocol timeout
 
+UDP OPTIONS:
+      --udp-max-sessions <count>  limit udp sessions per endpoint(0: unlimited)
+
 TIMEOUT OPTIONS:
       --tcp-timeout <second>         override tcp timeout(5s)
       --udp-timeout <second>         override udp timeout(30s)
@@ -285,6 +288,7 @@ remote = "www.google.com:443"
 │   ├── ipv6_only
 │   ├── tcp_timeout
 │   ├── udp_timeout
+│   ├── udp_max_sessions
 │   ├── tcp_keepalive
 │   ├── tcp_keepalive_probe
 │   ├── send_mptcp
@@ -544,6 +548,14 @@ Terminate udp association after `timeout`.
 The timeout value must be properly configured in case of memory leak. Do not use a large `timeout`!
 
 default: 30
+
+#### network.udp_max_sessions: unsigned int
+
+Max number of udp associations of each endpoint. Each association takes a local port and a file descriptor, and the source address of a udp packet can be forged.
+
+Once the limit is reached, packets from new clients are dropped, existing associations are not affected. A slot is freed when an association times out, see [network.udp_timeout](#networkudp_timeout-unsigned-int). Note that only packets from the remote peer keep an association alive.
+
+default: 0 (unlimited)
 
 #### network.tcp_keepalive: unsigned int
 

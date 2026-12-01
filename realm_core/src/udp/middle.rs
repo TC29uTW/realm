@@ -1,6 +1,7 @@
 use std::io::Result;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use tokio::net::UdpSocket;
 
 use super::SockMap;
@@ -37,6 +38,10 @@ mod registry {
             let n = batched::recv_some(sock, &mut self.pkts).await?;
             self.cursor = n as u16;
             Ok(())
+        }
+
+        pub fn poll_batched_recv_on(&mut self, sock: &UdpSocket, cx: &mut Context<'_>) -> Poll<Result<()>> {
+            batched::poll_recv_some(sock, cx, &mut self.pkts).map_ok(|n| self.cursor = n as u16)
         }
 
         pub fn group_by_addr(&mut self) {
@@ -123,12 +128,16 @@ pub async fn associate_and_relay(
         registry.group_by_addr();
         for pkts in registry.group_iter() {
             let laddr = pkts[0].addr.clone().into();
-            let rsock = sockmap.find_or_insert(&laddr, || {
+            let found = sockmap.find_or_insert(&laddr, || {
                 let s = Arc::new(socket::associate(&raddr, &conn_opts)?);
                 tokio::spawn(send_back(lis, laddr, s.clone(), conn_opts, sockmap));
                 log::info!("[udp]new association {} => {} as {}", laddr, *rname, raddr);
                 Result::Ok(s)
             })?;
+            let Some(rsock) = found else {
+                log::debug!("[udp]too many associations, drop packets from {}", laddr);
+                continue;
+            };
             let raddr: SockAddrStore = raddr.into();
             batched::send_all(&rsock, pkts.iter().map(|x| x.ref_with_addr(&raddr))).await?;
         }
@@ -142,12 +151,12 @@ async fn send_back(
     conn_opts: Ref<ConnectOpts>,
     sockmap: Ref<SockMap>,
 ) {
-    let mut registry = Registry::new(batched::MAX_PACKETS);
     let timeout = conn_opts.associate_timeout;
     let laddr_s: SockAddrStore = laddr.into();
 
     loop {
-        match timeoutfut(registry.batched_recv_on(&rsock), timeout).await {
+        // returned to the cache at the end of each iteration
+        let registry = match timeoutfut(pool::recv_pooled(&rsock), timeout).await {
             Err(_) => {
                 log::debug!("[udp]rear recvfrom timeout");
                 break;
@@ -156,8 +165,9 @@ async fn send_back(
                 log::error!("[udp]rear recvfrom failed: {}", e);
                 break;
             }
-            Ok(Ok(())) => {
-                log::debug!("[udp]rear batched recvfrom[{}]", registry.count())
+            Ok(Ok(registry)) => {
+                log::debug!("[udp]rear batched recvfrom[{}]", registry.count());
+                registry
             }
         };
 
@@ -170,4 +180,69 @@ async fn send_back(
 
     sockmap.remove(&laddr);
     log::debug!("[udp]remove association for {}", laddr);
+}
+
+/// Receive buffers shared by all associations.
+///
+/// A buffer holds [`batched::MAX_PACKETS`] packets (about 200 KB), which is too much to be owned
+/// by each association. Instead it is borrowed once the socket is readable, and given back as soon
+/// as the batch has been sent.
+mod pool {
+    use super::*;
+    use std::cell::RefCell;
+    use std::ops::{Deref, DerefMut};
+
+    // idle buffers kept by each worker thread
+    const MAX_CACHED: usize = 2;
+
+    thread_local! {
+        static CACHE: RefCell<Vec<Registry>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub struct Pooled(Option<Registry>);
+
+    impl Pooled {
+        fn take() -> Self {
+            let cached = CACHE.with(|cache| cache.borrow_mut().pop());
+            Self(Some(cached.unwrap_or_else(|| Registry::new(batched::MAX_PACKETS))))
+        }
+    }
+
+    impl Drop for Pooled {
+        fn drop(&mut self) {
+            if let Some(registry) = self.0.take() {
+                // the cache is gone if the thread is exiting
+                let _ = CACHE.try_with(|cache| {
+                    let mut cache = cache.borrow_mut();
+                    if cache.len() < MAX_CACHED {
+                        cache.push(registry)
+                    }
+                });
+            }
+        }
+    }
+
+    impl Deref for Pooled {
+        type Target = Registry;
+
+        fn deref(&self) -> &Registry {
+            self.0.as_ref().unwrap()
+        }
+    }
+
+    impl DerefMut for Pooled {
+        fn deref_mut(&mut self) -> &mut Registry {
+            self.0.as_mut().unwrap()
+        }
+    }
+
+    /// Receive a batch from `sock`, without holding any buffer while waiting for it.
+    pub async fn recv_pooled(sock: &UdpSocket) -> Result<Pooled> {
+        std::future::poll_fn(|cx| {
+            let mut buf = Pooled::take();
+            // `buf` goes back to the cache here if nothing is ready
+            buf.poll_batched_recv_on(sock, cx).map_ok(|()| buf)
+        })
+        .await
+    }
 }

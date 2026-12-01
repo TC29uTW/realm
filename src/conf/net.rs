@@ -59,6 +59,10 @@ pub struct NetConf {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub udp_timeout: Option<usize>,
+
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp_max_sessions: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -77,7 +81,7 @@ impl Config for NetConf {
             no_tcp, use_udp, ipv6_only,
             send_mptcp, accept_mptcp,
             send_proxy, accept_proxy, send_proxy_version, accept_proxy_timeout,
-            tcp_keepalive, tcp_keepalive_probe, tcp_timeout, udp_timeout
+            tcp_keepalive, tcp_keepalive_probe, tcp_timeout, udp_timeout, udp_max_sessions
         ]
     }
 
@@ -100,6 +104,7 @@ impl Config for NetConf {
         let tcp_kpa_probe = unbox!(tcp_keepalive_probe, TCP_KEEPALIVE_PROBE);
         let tcp_timeout = unbox!(tcp_timeout, TCP_TIMEOUT);
         let udp_timeout = unbox!(udp_timeout, UDP_TIMEOUT);
+        let udp_max_sessions = unbox!(udp_max_sessions);
 
         let bind_opts = BindOpts {
             ipv6_only,
@@ -112,6 +117,7 @@ impl Config for NetConf {
             tcp_keepalive_probe: tcp_kpa_probe,
             connect_timeout: tcp_timeout,
             associate_timeout: udp_timeout,
+            max_associations: udp_max_sessions,
 
             // from endpoint
             bind_address: None,
@@ -160,6 +166,7 @@ impl Config for NetConf {
         rst!(self, tcp_keepalive_probe, other);
         rst!(self, tcp_timeout, other);
         rst!(self, udp_timeout, other);
+        rst!(self, udp_max_sessions, other);
         rst!(self, send_proxy, other);
         rst!(self, accept_proxy, other);
         rst!(self, send_proxy_version, other);
@@ -180,6 +187,7 @@ impl Config for NetConf {
         take!(self, tcp_keepalive_probe, other);
         take!(self, tcp_timeout, other);
         take!(self, udp_timeout, other);
+        take!(self, udp_max_sessions, other);
         take!(self, send_proxy, other);
         take!(self, accept_proxy, other);
         take!(self, send_proxy_version, other);
@@ -213,6 +221,7 @@ impl Config for NetConf {
         let tcp_keepalive_probe = unpack!("tcp_keepalive", usize);
         let tcp_timeout = unpack!("tcp_timeout", usize);
         let udp_timeout = unpack!("udp_timeout", usize);
+        let udp_max_sessions = unpack!("udp_max_sessions", usize);
 
         let send_proxy = unpack!("send_proxy", bool);
         let send_proxy_version = unpack!("send_proxy_version", usize);
@@ -230,6 +239,7 @@ impl Config for NetConf {
             tcp_keepalive_probe,
             tcp_timeout,
             udp_timeout,
+            udp_max_sessions,
             send_proxy,
             accept_proxy,
             send_proxy_version,
