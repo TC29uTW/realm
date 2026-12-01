@@ -1,5 +1,6 @@
 use std::io::Result;
 use std::net::SocketAddr;
+use std::task::{Context, Poll};
 use tokio::net::UdpSocket;
 
 pub const PACKET_SIZE: usize = 1500;
@@ -86,11 +87,13 @@ impl Packet {
 }
 
 #[cfg(not(all(target_os = "linux", feature = "batched-udp")))]
-pub use common::{recv_some, send_all};
+pub use common::{recv_some, poll_recv_some, send_all};
 #[cfg(not(all(target_os = "linux", feature = "batched-udp")))]
 mod common {
     use super::*;
     use crate::udp::header::MAX_HEADER_LEN;
+    use tokio::io::ReadBuf;
+
     pub async fn recv_some(sock: &UdpSocket, pkts: &mut [Packet]) -> Result<usize> {
         debug_assert!(!pkts.is_empty());
         let pkt = &mut pkts[0];
@@ -100,9 +103,22 @@ mod common {
         Ok(1)
     }
 
+    /// Same as [`recv_some`], but `pkts` is only borrowed for the duration of one poll.
+    pub fn poll_recv_some(sock: &UdpSocket, cx: &mut Context<'_>, pkts: &mut [Packet]) -> Poll<Result<usize>> {
+        debug_assert!(!pkts.is_empty());
+        let pkt = &mut pkts[0];
+        let mut buf = ReadBuf::new(&mut pkt.buf);
+        // unlike the `recv_from` future, this keeps the waker registered after returning
+        sock.poll_recv_from(cx, &mut buf).map_ok(|addr| {
+            pkt.cursor = buf.filled().len() as u16;
+            pkt.addr.inner = addr;
+            1
+        })
+    }
+
     pub async fn send_all<'a, 'b, I>(sock: &UdpSocket, pkts: I) -> Result<()>
     where
-        I: ExactSizeIterator<Item = PacketRef<'a, 'b>>,
+        I: ExactSizeIterator<Item = PacketRef<'a, 'b>> + Clone,
     {
         let mut joined = [0u8; MAX_HEADER_LEN + PACKET_SIZE];
         for pkt in pkts {
@@ -122,12 +138,13 @@ mod common {
 }
 
 #[cfg(all(target_os = "linux", feature = "batched-udp"))]
-pub use linux::{recv_some, send_all};
+pub use linux::{recv_some, poll_recv_some, send_all};
 #[cfg(all(target_os = "linux", feature = "batched-udp"))]
 mod linux {
     use super::*;
     use std::io::{IoSlice, IoSliceMut};
     use std::mem::MaybeUninit;
+    use std::future::Future;
     use realm_io::mmsg::{MmsgHdr, MmsgHdrMut};
     use realm_io::mmsg::{send_mul_pkts, recv_mul_pkts};
 
@@ -162,30 +179,48 @@ mod linux {
         Ok(pkt_amt)
     }
 
+    /// Same as [`recv_some`], but `pkts` is only borrowed for the duration of one poll.
+    pub fn poll_recv_some(sock: &UdpSocket, cx: &mut Context<'_>, pkts: &mut [Packet]) -> Poll<Result<usize>> {
+        // the socket keeps the waker, so the future can be dropped while pending
+        std::pin::pin!(recv_some(sock, pkts)).poll(cx)
+    }
+
     pub async fn send_all<'a, 'b, I>(sock: &UdpSocket, pkts: I) -> Result<()>
     where
-        I: ExactSizeIterator<Item = PacketRef<'a, 'b>>,
+        I: ExactSizeIterator<Item = PacketRef<'a, 'b>> + Clone,
     {
-        const MAX_PKTS: usize = MAX_PACKETS;
-        debug_assert!(pkts.len() <= MAX_PKTS);
+        debug_assert!(pkts.len() <= MAX_PACKETS);
 
         let pkt_amt = pkts.len();
+        let mut cursor = 0;
+        while cursor < pkt_amt {
+            cursor += std::future::poll_fn(|cx| poll_send_some(sock, cx, pkts.clone().skip(cursor))).await?;
+        }
+        Ok(())
+    }
+
+    // The arrays below take about 10 KB. Building them in a plain function keeps them on the stack,
+    // instead of in the state of every task that awaits `send_all`.
+    fn poll_send_some<'a, 'b, I>(sock: &UdpSocket, cx: &mut Context<'_>, pkts: I) -> Poll<Result<usize>>
+    where
+        I: Iterator<Item = PacketRef<'a, 'b>>,
+    {
+        const MAX_PKTS: usize = MAX_PACKETS;
+
         let mut iovs: MaybeUninit<[[IoSlice; 2]; MAX_PKTS]> = MaybeUninit::uninit();
         let mut msgs: MaybeUninit<[MmsgHdr; MAX_PKTS]> = MaybeUninit::uninit();
         let iovs = unsafe { iovs.assume_init_mut() };
         let msgs = unsafe { msgs.assume_init_mut() };
 
+        let mut pkt_amt = 0;
         for ((pkt, iov), msg) in pkts.zip(iovs.iter_mut()).zip(msgs.iter_mut()) {
             *iov = [IoSlice::new(pkt.header), IoSlice::new(pkt.buf)];
             let skip = usize::from(pkt.header.is_empty());
-            *msg = MmsgHdr::new().with_addr(&pkt.addr.inner).with_iovec(&iov[skip..])
+            *msg = MmsgHdr::new().with_addr(&pkt.addr.inner).with_iovec(&iov[skip..]);
+            pkt_amt += 1;
         }
 
-        let mut cursor = 0;
-        while cursor < pkt_amt {
-            let n = send_mul_pkts(sock, &mut msgs[cursor..pkt_amt]).await?;
-            cursor += n;
-        }
-        Ok(())
+        let sent = std::pin::pin!(send_mul_pkts(sock, &mut msgs[..pkt_amt])).poll(cx);
+        sent
     }
 }

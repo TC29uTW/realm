@@ -13,6 +13,7 @@
 ### use_udp
 ### tcp_timeout
 ### udp_timeout
+### udp_max_sessions
 ### send_proxy
 ### send_proxy_udp
 ### send_proxy_version
@@ -46,6 +47,7 @@
 ### use_udp
 ### tcp_timeout
 ### udp_timeout
+### udp_max_sessions
 ### send_proxy
 ### send_proxy_udp
 ### send_proxy_version
@@ -78,6 +80,7 @@
 │   ├── use_udp
 │   ├── tcp_timeout
 │   ├── udp_timeout
+│   ├── udp_max_sessions
 │   ├── send_proxy
 │   ├── send_proxy_udp
 │   ├── send_proxy_version

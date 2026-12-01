@@ -42,6 +42,8 @@ pub struct ConnectOpts {
     pub send_mptcp: bool,
     pub connect_timeout: usize,
     pub associate_timeout: usize,
+    /// Max number of udp associations of an endpoint, 0 means unlimited.
+    pub max_associations: usize,
     pub tcp_keepalive: usize,
     pub tcp_keepalive_probe: usize,
     pub bind_address: Option<SocketAddr>,
@@ -118,6 +120,7 @@ impl Display for ConnectOpts {
             send_mptcp,
             connect_timeout,
             associate_timeout,
+            max_associations,
             tcp_keepalive,
             tcp_keepalive_probe,
             bind_address,
@@ -164,6 +167,8 @@ impl Display for ConnectOpts {
             "tcp-keepalive={}s[{}] connect-timeout={}s, associate-timeout={}s; ",
             tcp_keepalive, tcp_keepalive_probe, connect_timeout, associate_timeout
         )?;
+
+        write!(f, "udp-max-sessions={}; ", max_associations)?;
 
         #[cfg(feature = "transport")]
         if let Some((ac, cc)) = transport {
