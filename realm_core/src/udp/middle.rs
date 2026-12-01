@@ -21,6 +21,9 @@ mod registry {
 
     pub struct Registry {
         pkts: Box<[Packet]>,
+        // packet indices, arranged so that each group is contiguous
+        order: Vec<u16>,
+        // ranges into `order`
         groups: Vec<Range>,
         cursor: u16,
     }
@@ -30,6 +33,7 @@ mod registry {
             debug_assert!(npkts <= batched::MAX_PACKETS);
             Self {
                 pkts: vec![Packet::new(); npkts].into_boxed_slice(),
+                order: Vec::with_capacity(npkts),
                 groups: Vec::with_capacity(npkts),
                 cursor: 0u16,
             }
@@ -47,15 +51,20 @@ mod registry {
 
         pub fn group_by_addr(&mut self) {
             let n = self.cursor as usize;
-            self.groups.clear();
-            group_by_inner(&mut self.pkts[..n], &mut self.groups, |a, b| a.addr == b.addr);
+            group_by_inner(&self.pkts[..n], &mut self.order, &mut self.groups, |a, b| {
+                a.addr == b.addr
+            });
         }
 
-        pub fn group_iter(&self) -> GroupIter<'_> {
-            GroupIter {
-                pkts: &self.pkts,
-                ranges: self.groups.iter(),
-            }
+        /// Iterate over groups, packets of a group are yielded in arrival order.
+        pub fn group_iter<'a>(
+            &'a self,
+        ) -> impl Iterator<Item = impl ExactSizeIterator<Item = &'a Packet> + Clone + 'a> + 'a {
+            self.groups.iter().map(move |&Range { start, end }| {
+                self.order[start as usize..end as usize]
+                    .iter()
+                    .map(move |&i| &self.pkts[i as usize])
+            })
         }
 
         pub fn iter(&self) -> std::slice::Iter<'_, Packet> {
@@ -67,48 +76,106 @@ mod registry {
         }
     }
 
-    use std::slice::Iter;
-    use std::iter::Iterator;
-    pub struct GroupIter<'a> {
-        pkts: &'a [Packet],
-        ranges: Iter<'a, Range>,
-    }
-
-    impl<'a> Iterator for GroupIter<'a> {
-        type Item = &'a [Packet];
-
-        fn next(&mut self) -> Option<Self::Item> {
-            self.ranges
-                .next()
-                .map(|Range { start, end }| &self.pkts[*start as usize..*end as usize])
-        }
-    }
-
-    fn group_by_inner<T, F>(data: &mut [T], groups: &mut Vec<Range>, eq: F)
+    /// Group equal items without moving them: `order` receives the indices of `data`,
+    /// and each range in `groups` covers one group within `order`.
+    ///
+    /// Grouping is stable: groups are sorted by first appearance, and items of
+    /// a group keep their relative order.
+    fn group_by_inner<T, F>(data: &[T], order: &mut Vec<u16>, groups: &mut Vec<Range>, eq: F)
     where
         F: Fn(&T, &T) -> bool,
     {
         let maxn = data.len();
-        let (mut beg, mut end) = (0, 1);
-        while end < maxn {
-            // go ahead if addr is same
-            if eq(&data[end], &data[beg]) {
-                end += 1;
-                continue;
-            }
-            // pick packets afterwards
-            let mut probe = end + 1;
-            while probe < maxn {
-                if eq(&data[probe], &data[beg]) {
-                    data.swap(probe, end);
+        order.clear();
+        order.extend(0..maxn as u16);
+        groups.clear();
+
+        let mut beg = 0;
+        while beg < maxn {
+            let head = &data[order[beg] as usize];
+            let mut end = beg + 1;
+            for probe in beg + 1..maxn {
+                if eq(&data[order[probe] as usize], head) {
+                    // rotate rather than swap, so that skipped items stay in order
+                    order[end..=probe].rotate_right(1);
                     end += 1;
                 }
-                probe += 1;
             }
             groups.push(beg as _..end as _);
-            (beg, end) = (end, end + 1);
+            beg = end;
         }
-        groups.push(beg as _..end as _);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        // items are (addr, seq)
+        fn group(data: &[(u8, u8)]) -> Vec<Vec<(u8, u8)>> {
+            let (mut order, mut groups) = (Vec::new(), Vec::new());
+            group_by_inner(data, &mut order, &mut groups, |a, b| a.0 == b.0);
+            groups
+                .into_iter()
+                .map(|Range { start, end }| {
+                    order[start as usize..end as usize]
+                        .iter()
+                        .map(|&i| data[i as usize])
+                        .collect()
+                })
+                .collect()
+        }
+
+        // reference implementation: stable, groups sorted by first appearance
+        fn expect(data: &[(u8, u8)]) -> Vec<Vec<(u8, u8)>> {
+            let mut out: Vec<Vec<(u8, u8)>> = Vec::new();
+            for &x in data {
+                match out.iter_mut().find(|g| g[0].0 == x.0) {
+                    Some(g) => g.push(x),
+                    None => out.push(vec![x]),
+                }
+            }
+            out
+        }
+
+        #[test]
+        fn group_empty_and_single() {
+            assert!(group(&[]).is_empty());
+            assert_eq!(group(&[(0, 0)]), [[(0, 0)]]);
+        }
+
+        #[test]
+        fn group_interleaved_keeps_order() {
+            let data = [(0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2), (0, 3), (1, 3)];
+            assert_eq!(
+                group(&data),
+                [[(0, 0), (0, 1), (0, 2), (0, 3)], [(1, 0), (1, 1), (1, 2), (1, 3)]]
+            );
+
+            let data = [(0, 0), (1, 0), (2, 0), (0, 1), (2, 1), (1, 1), (1, 2), (0, 2), (2, 2)];
+            assert_eq!(group(&data), expect(&data));
+        }
+
+        #[test]
+        fn group_full_batch() {
+            for naddr in [1, 2, 3, 7, batched::MAX_PACKETS] {
+                let data: Vec<(u8, u8)> = (0..batched::MAX_PACKETS)
+                    .map(|i| (((i * 5 + i / 3) % naddr) as u8, i as u8))
+                    .collect();
+                assert_eq!(group(&data), expect(&data), "naddr = {}", naddr);
+            }
+        }
+
+        #[test]
+        fn group_reuses_buffers() {
+            let (mut order, mut groups) = (Vec::with_capacity(4), Vec::with_capacity(4));
+            for data in [[0, 1, 0, 1], [0, 1, 2, 3], [0, 0, 0, 0]] {
+                let ptrs = (order.as_ptr(), groups.as_ptr());
+                group_by_inner(&data, &mut order, &mut groups, |a, b| a == b);
+                assert_eq!(ptrs, (order.as_ptr(), groups.as_ptr()));
+            }
+            assert_eq!(order, [0, 1, 2, 3]);
+            assert_eq!(groups.len(), 1);
+        }
     }
 }
 
@@ -129,7 +196,7 @@ pub async fn associate_and_relay(
 
         registry.group_by_addr();
         for pkts in registry.group_iter() {
-            let laddr = pkts[0].addr.clone().into();
+            let laddr = pkts.clone().next().unwrap().addr.clone().into();
             let found = sockmap.find_or_insert(&laddr, || {
                 let s = Arc::new(socket::associate(&raddr, &conn_opts)?);
                 tokio::spawn(send_back(lis, laddr, s.clone(), conn_opts, sockmap));
@@ -143,7 +210,7 @@ pub async fn associate_and_relay(
             let header = proxy_dst.map(|dst| Header::new(laddr, dst));
             let header = header.as_ref().map_or(&[][..], Header::as_bytes);
             let raddr: SockAddrStore = raddr.into();
-            batched::send_all(&rsock, pkts.iter().map(|x| x.ref_with_header(&raddr, header))).await?;
+            batched::send_all(&rsock, pkts.map(|x| x.ref_with_header(&raddr, header))).await?;
         }
     }
 }
