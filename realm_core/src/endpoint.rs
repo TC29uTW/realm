@@ -21,6 +21,8 @@ pub enum RemoteAddr {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ProxyOpts {
     pub send_proxy: bool,
+    /// Prepend a v2 header to every udp datagram sent to the remote peer.
+    pub send_proxy_udp: bool,
     pub accept_proxy: bool,
     pub send_proxy_version: usize,
     pub accept_proxy_timeout: usize,
@@ -40,6 +42,8 @@ pub struct ConnectOpts {
     pub send_mptcp: bool,
     pub connect_timeout: usize,
     pub associate_timeout: usize,
+    /// Max number of udp associations of an endpoint, 0 means unlimited.
+    pub max_associations: usize,
     pub tcp_keepalive: usize,
     pub tcp_keepalive_probe: usize,
     pub bind_address: Option<SocketAddr>,
@@ -116,6 +120,7 @@ impl Display for ConnectOpts {
             send_mptcp,
             connect_timeout,
             associate_timeout,
+            max_associations,
             tcp_keepalive,
             tcp_keepalive_probe,
             bind_address,
@@ -145,14 +150,15 @@ impl Display for ConnectOpts {
         {
             let ProxyOpts {
                 send_proxy,
+                send_proxy_udp,
                 accept_proxy,
                 send_proxy_version,
                 accept_proxy_timeout,
             } = proxy_opts;
             write!(
                 f,
-                "send-proxy={0}, send-proxy-version={2}, accept-proxy={1}, accept-proxy-timeout={3}s; ",
-                send_proxy, accept_proxy, send_proxy_version, accept_proxy_timeout
+                "send-proxy={0}, send-proxy-version={2}, accept-proxy={1}, accept-proxy-timeout={3}s, send-proxy-udp={4}; ",
+                send_proxy, accept_proxy, send_proxy_version, accept_proxy_timeout, send_proxy_udp
             )?;
         }
 
@@ -161,6 +167,8 @@ impl Display for ConnectOpts {
             "tcp-keepalive={}s[{}] connect-timeout={}s, associate-timeout={}s; ",
             tcp_keepalive, tcp_keepalive_probe, connect_timeout, associate_timeout
         )?;
+
+        write!(f, "udp-max-sessions={}; ", max_associations)?;
 
         #[cfg(feature = "transport")]
         if let Some((ac, cc)) = transport {

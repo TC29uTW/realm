@@ -197,21 +197,32 @@ pub fn add_global_options(app: Command) -> Command {
             .long("send-proxy")
             .help("send proxy protocol header")
             .display_order(0),
+        Arg::new("send_proxy_udp")
+            .long("send-proxy-udp")
+            .help("send proxy protocol v2 header in every udp datagram")
+            .display_order(1),
         Arg::new("send_proxy_version")
             .long("send-proxy-version")
             .help("send proxy protocol version")
             .value_name("version")
-            .display_order(1),
+            .display_order(2),
         Arg::new("accept_proxy")
             .long("accept-proxy")
             .help("accept proxy protocol header")
-            .display_order(2),
+            .display_order(3),
         Arg::new("accept_proxy_timeout")
             .long("accept-proxy-timeout")
             .help("accept proxy protocol timeout")
             .value_name("second")
-            .display_order(3),
+            .display_order(4),
     ]);
+
+    // udp limits belong to network
+    let app = app.next_help_heading("UDP OPTIONS").args([Arg::new("udp_max_sessions")
+        .long("udp-max-sessions")
+        .help("limit udp sessions per endpoint(0: unlimited)")
+        .value_name("count")
+        .display_order(0)]);
 
     // timeout belogs to network
     let app = app.next_help_heading("TIMEOUT OPTIONS").args([

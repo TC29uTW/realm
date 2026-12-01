@@ -35,6 +35,10 @@ pub struct NetConf {
 
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub send_proxy_udp: Option<bool>,
+
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub accept_proxy: Option<bool>,
 
     #[serde(default)]
@@ -59,6 +63,10 @@ pub struct NetConf {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub udp_timeout: Option<usize>,
+
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp_max_sessions: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -76,8 +84,8 @@ impl Config for NetConf {
         crate::empty![self =>
             no_tcp, use_udp, ipv6_only,
             send_mptcp, accept_mptcp,
-            send_proxy, accept_proxy, send_proxy_version, accept_proxy_timeout,
-            tcp_keepalive, tcp_keepalive_probe, tcp_timeout, udp_timeout
+            send_proxy, send_proxy_udp, accept_proxy, send_proxy_version, accept_proxy_timeout,
+            tcp_keepalive, tcp_keepalive_probe, tcp_timeout, udp_timeout, udp_max_sessions
         ]
     }
 
@@ -100,6 +108,7 @@ impl Config for NetConf {
         let tcp_kpa_probe = unbox!(tcp_keepalive_probe, TCP_KEEPALIVE_PROBE);
         let tcp_timeout = unbox!(tcp_timeout, TCP_TIMEOUT);
         let udp_timeout = unbox!(udp_timeout, UDP_TIMEOUT);
+        let udp_max_sessions = unbox!(udp_max_sessions);
 
         let bind_opts = BindOpts {
             ipv6_only,
@@ -112,6 +121,7 @@ impl Config for NetConf {
             tcp_keepalive_probe: tcp_kpa_probe,
             connect_timeout: tcp_timeout,
             associate_timeout: udp_timeout,
+            max_associations: udp_max_sessions,
 
             // from endpoint
             bind_address: None,
@@ -127,11 +137,13 @@ impl Config for NetConf {
             proxy_opts: {
                 use realm_core::endpoint::ProxyOpts;
                 let send_proxy = unbox!(send_proxy);
+                let send_proxy_udp = unbox!(send_proxy_udp);
                 let send_proxy_version = unbox!(send_proxy_version, PROXY_PROTOCOL_VERSION);
                 let accept_proxy = unbox!(accept_proxy);
                 let accept_proxy_timeout = unbox!(accept_proxy_timeout, PROXY_PROTOCOL_TIMEOUT);
                 ProxyOpts {
                     send_proxy,
+                    send_proxy_udp,
                     accept_proxy,
                     send_proxy_version,
                     accept_proxy_timeout,
@@ -160,7 +172,9 @@ impl Config for NetConf {
         rst!(self, tcp_keepalive_probe, other);
         rst!(self, tcp_timeout, other);
         rst!(self, udp_timeout, other);
+        rst!(self, udp_max_sessions, other);
         rst!(self, send_proxy, other);
+        rst!(self, send_proxy_udp, other);
         rst!(self, accept_proxy, other);
         rst!(self, send_proxy_version, other);
         rst!(self, accept_proxy_timeout, other);
@@ -180,7 +194,9 @@ impl Config for NetConf {
         take!(self, tcp_keepalive_probe, other);
         take!(self, tcp_timeout, other);
         take!(self, udp_timeout, other);
+        take!(self, udp_max_sessions, other);
         take!(self, send_proxy, other);
+        take!(self, send_proxy_udp, other);
         take!(self, accept_proxy, other);
         take!(self, send_proxy_version, other);
         take!(self, accept_proxy_timeout, other);
@@ -213,8 +229,10 @@ impl Config for NetConf {
         let tcp_keepalive_probe = unpack!("tcp_keepalive", usize);
         let tcp_timeout = unpack!("tcp_timeout", usize);
         let udp_timeout = unpack!("udp_timeout", usize);
+        let udp_max_sessions = unpack!("udp_max_sessions", usize);
 
         let send_proxy = unpack!("send_proxy", bool);
+        let send_proxy_udp = unpack!("send_proxy_udp", bool);
         let send_proxy_version = unpack!("send_proxy_version", usize);
 
         let accept_proxy = unpack!("accept_proxy", bool);
@@ -230,7 +248,9 @@ impl Config for NetConf {
             tcp_keepalive_probe,
             tcp_timeout,
             udp_timeout,
+            udp_max_sessions,
             send_proxy,
+            send_proxy_udp,
             accept_proxy,
             send_proxy_version,
             accept_proxy_timeout,
