@@ -66,8 +66,7 @@ async fn relay(listen: &str, remote: &str, send_proxy_udp: bool) {
         }
     }
 
-    // order is not checked here, only that each datagram arrives intact, exactly once
-    let mut seen = [[false; ROUNDS]; 2];
+    let mut next = [0; 2];
     for _ in 0..ROUNDS * clients.len() {
         let (n, peer) = timeout(Duration::from_secs(2), server.recv_from(&mut buf))
             .await
@@ -82,7 +81,9 @@ async fn relay(listen: &str, remote: &str, send_proxy_udp: bool) {
         let payload = std::str::from_utf8(&buf[offset..n]).unwrap();
         let (id, seq) = payload.split_once(':').unwrap();
         let (id, seq): (usize, usize) = (id.parse().unwrap(), seq.parse().unwrap());
-        assert!(!std::mem::replace(&mut seen[id][seq], true), "duplicate {payload}");
+        // datagrams of one client must stay in order, even when batched with others
+        assert_eq!(seq, next[id], "client {id} out of order");
+        next[id] += 1;
 
         let expected = if send_proxy_udp {
             expected_header(clients[id].local_addr().unwrap(), listen)
