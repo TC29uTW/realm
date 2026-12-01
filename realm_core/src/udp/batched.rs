@@ -57,6 +57,8 @@ pub struct Packet {
 
 #[derive(Debug, Clone, Copy)]
 pub struct PacketRef<'buf, 'addr> {
+    // sent in front of buf, within the same datagram
+    header: &'addr [u8],
     buf: &'buf [u8],
     addr: &'addr SockAddrStore,
 }
@@ -71,7 +73,12 @@ impl Packet {
     }
 
     pub fn ref_with_addr<'a>(&self, addr: &'a SockAddrStore) -> PacketRef<'_, 'a> {
+        self.ref_with_header(addr, &[])
+    }
+
+    pub fn ref_with_header<'a>(&self, addr: &'a SockAddrStore, header: &'a [u8]) -> PacketRef<'_, 'a> {
         PacketRef {
+            header,
             buf: &self.buf[..self.cursor as usize],
             addr,
         }
@@ -83,6 +90,7 @@ pub use common::{recv_some, send_all};
 #[cfg(not(all(target_os = "linux", feature = "batched-udp")))]
 mod common {
     use super::*;
+    use crate::udp::header::MAX_HEADER_LEN;
     pub async fn recv_some(sock: &UdpSocket, pkts: &mut [Packet]) -> Result<usize> {
         debug_assert!(!pkts.is_empty());
         let pkt = &mut pkts[0];
@@ -96,8 +104,18 @@ mod common {
     where
         I: ExactSizeIterator<Item = PacketRef<'a, 'b>>,
     {
+        let mut joined = [0u8; MAX_HEADER_LEN + PACKET_SIZE];
         for pkt in pkts {
-            let _ = sock.send_to(pkt.buf, &pkt.addr.inner).await?;
+            let data = if pkt.header.is_empty() {
+                pkt.buf
+            } else {
+                let mid = pkt.header.len();
+                let end = mid + pkt.buf.len();
+                joined[..mid].copy_from_slice(pkt.header);
+                joined[mid..end].copy_from_slice(pkt.buf);
+                &joined[..end]
+            };
+            let _ = sock.send_to(data, &pkt.addr.inner).await?;
         }
         Ok(())
     }
@@ -152,16 +170,15 @@ mod linux {
         debug_assert!(pkts.len() <= MAX_PKTS);
 
         let pkt_amt = pkts.len();
-        let mut iovs: MaybeUninit<[IoSlice; MAX_PKTS]> = MaybeUninit::uninit();
+        let mut iovs: MaybeUninit<[[IoSlice; 2]; MAX_PKTS]> = MaybeUninit::uninit();
         let mut msgs: MaybeUninit<[MmsgHdr; MAX_PKTS]> = MaybeUninit::uninit();
         let iovs = unsafe { iovs.assume_init_mut() };
         let msgs = unsafe { msgs.assume_init_mut() };
 
         for ((pkt, iov), msg) in pkts.zip(iovs.iter_mut()).zip(msgs.iter_mut()) {
-            *iov = IoSlice::new(pkt.buf);
-            *msg = MmsgHdr::new()
-                .with_addr(&pkt.addr.inner)
-                .with_iovec(std::slice::from_ref(iov))
+            *iov = [IoSlice::new(pkt.header), IoSlice::new(pkt.buf)];
+            let skip = usize::from(pkt.header.is_empty());
+            *msg = MmsgHdr::new().with_addr(&pkt.addr.inner).with_iovec(&iov[skip..])
         }
 
         let mut cursor = 0;

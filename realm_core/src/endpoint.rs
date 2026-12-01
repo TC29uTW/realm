@@ -21,6 +21,8 @@ pub enum RemoteAddr {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ProxyOpts {
     pub send_proxy: bool,
+    /// Prepend a v2 header to every udp datagram sent to the remote peer.
+    pub send_proxy_udp: bool,
     pub accept_proxy: bool,
     pub send_proxy_version: usize,
     pub accept_proxy_timeout: usize,
@@ -145,14 +147,15 @@ impl Display for ConnectOpts {
         {
             let ProxyOpts {
                 send_proxy,
+                send_proxy_udp,
                 accept_proxy,
                 send_proxy_version,
                 accept_proxy_timeout,
             } = proxy_opts;
             write!(
                 f,
-                "send-proxy={0}, send-proxy-version={2}, accept-proxy={1}, accept-proxy-timeout={3}s; ",
-                send_proxy, accept_proxy, send_proxy_version, accept_proxy_timeout
+                "send-proxy={0}, send-proxy-version={2}, accept-proxy={1}, accept-proxy-timeout={3}s, send-proxy-udp={4}; ",
+                send_proxy, accept_proxy, send_proxy_version, accept_proxy_timeout, send_proxy_udp
             )?;
         }
 

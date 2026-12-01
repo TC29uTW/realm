@@ -162,6 +162,8 @@ DNS OPTIONS:
 
 PROXY OPTIONS:
       --send-proxy <send_proxy>        send proxy protocol header
+      --send-proxy-udp <send_proxy_udp>
+          send proxy protocol v2 header in every udp datagram
       --send-proxy-version <version>   send proxy protocol version
       --accept-proxy <accept_proxy>    accept proxy protocol header
       --accept-proxy-timeout <second>  accept proxy protocol timeout
@@ -290,6 +292,7 @@ remote = "www.google.com:443"
 │   ├── send_mptcp
 │   ├── accept_mptcp
 │   ├── send_proxy
+│   ├── send_proxy_udp
 │   ├── send_proxy_version
 │   ├── accept_proxy
 │   └── accept_proxy_timeout
@@ -586,6 +589,20 @@ Require `proxy` feature.
 Send haproxy PROXY header once the connection established. Both `v1` and `v2` are supported, see [send_proxy_version](#networksend_proxy_version-unsigned-int).
 
 You should make sure the remote peer also speaks proxy-protocol.
+
+default: false
+
+#### network.send_proxy_udp: bool
+
+Require `proxy` feature.
+
+Prepend a haproxy PROXY `v2` header (transport `DGRAM`) to **every** udp datagram sent to the remote peer. Replies are forwarded to the client unchanged.
+
+This option is independent of [send_proxy](#networksend_proxy-bool) and [send_proxy_version](#networksend_proxy_version-unsigned-int), which only affect tcp. It has no effect unless [use_udp](#networkuse_udp-bool) is enabled.
+
+The remote peer must expect a header in each datagram. The header takes 28 bytes (ipv4) or 52 bytes (ipv6), so packets close to the path MTU may be fragmented or lost.
+
+The destination address in the header is the listen address.
 
 default: false
 

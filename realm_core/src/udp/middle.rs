@@ -5,6 +5,7 @@ use tokio::net::UdpSocket;
 
 use super::SockMap;
 use super::{socket, batched};
+use super::header::Header;
 
 use crate::trick::Ref;
 use crate::time::timeoutfut;
@@ -111,6 +112,7 @@ pub async fn associate_and_relay(
     rname: Ref<RemoteAddr>,
     conn_opts: Ref<ConnectOpts>,
     sockmap: Ref<SockMap>,
+    proxy_dst: Option<SocketAddr>,
 ) -> Result<()> {
     let mut registry = Registry::new(batched::MAX_PACKETS);
 
@@ -129,8 +131,10 @@ pub async fn associate_and_relay(
                 log::info!("[udp]new association {} => {} as {}", laddr, *rname, raddr);
                 Result::Ok(s)
             })?;
+            let header = proxy_dst.map(|dst| Header::new(laddr, dst));
+            let header = header.as_ref().map_or(&[][..], Header::as_bytes);
             let raddr: SockAddrStore = raddr.into();
-            batched::send_all(&rsock, pkts.iter().map(|x| x.ref_with_addr(&raddr))).await?;
+            batched::send_all(&rsock, pkts.iter().map(|x| x.ref_with_header(&raddr, header))).await?;
         }
     }
 }

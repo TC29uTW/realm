@@ -24,6 +24,7 @@ pub async fn handle_proxy(src: &mut TcpStream, dst: &mut TcpStream, opts: ProxyO
         accept_proxy,
         send_proxy_version,
         accept_proxy_timeout,
+        ..
     } = opts;
 
     let client_addr = OnceCell::<SocketAddr>::new();
